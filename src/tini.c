@@ -218,6 +218,10 @@ int spawn(const signal_configuration_t* const sigconf_ptr, char* const argv[], i
 		return status;
 	} else {
 		// Parent
+		if (kill_process_group && setpgid(pid, pid) < 0 && errno != EACCES && errno != ESRCH) {
+			PRINT_FATAL("setpgid failed: %s", strerror(errno));
+			return 1;
+		}
 		PRINT_INFO("Spawned child process '%s' with pid '%i'", argv[0], pid);
 		*child_pid_ptr = pid;
 		return 0;
