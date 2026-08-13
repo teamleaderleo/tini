@@ -74,6 +74,25 @@ def main():
                 ret,
             )
 
+    if not args_disabled:
+        print("Running failed exec stdio test")
+        p = subprocess.Popen(
+            [tini, "/definitely/missing-tini-command"],
+            env=dict(os.environ, TINI_SUBREAPER="1", TINI_VERBOSITY="4"),
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            universal_newlines=True,
+        )
+        out, err = p.communicate()
+        ret = p.wait()
+        assert ret == 127, "Missing-command exit code was %s, expected 127" % ret
+        assert out.count("Registered as child subreaper") == 1, (
+            "Pre-fork subreaper output was flushed more than once: %r" % out
+        )
+        assert "exec /definitely/missing-tini-command failed" in err, (
+            "Missing exec failure diagnostic: %r" % err
+        )
+
     tests = [([proxy, tini], {})]
 
     if subreaper_support:
