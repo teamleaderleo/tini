@@ -613,6 +613,7 @@ int reap_zombies(const pid_t child_pid, int* const child_exitcode_ptr) {
 
 int main(int argc, char *argv[]) {
 	pid_t child_pid;
+	pid_t initial_parent_pid = getppid();
 
 	// Those are passed to functions to get an exitcode back.
 	int child_exitcode = -1;  // This isn't a valid exitcode, and lets us tell whether the child has exited.
@@ -647,10 +648,17 @@ int main(int argc, char *argv[]) {
 	}
 
 	/* Trigger signal on this process when the parent process exits. */
-	if (parent_death_signal && prctl(PR_SET_PDEATHSIG, parent_death_signal)) {
-		PRINT_FATAL("Failed to set up parent death signal");
-		return 1;
-	 }
+	if (parent_death_signal) {
+		if (prctl(PR_SET_PDEATHSIG, parent_death_signal)) {
+			PRINT_FATAL("Failed to set up parent death signal");
+			return 1;
+		}
+
+		if (getppid() != initial_parent_pid && kill(getpid(), parent_death_signal)) {
+			PRINT_FATAL("Failed to queue missed parent death signal");
+			return 1;
+		}
+	}
 
 #if HAS_SUBREAPER
 	/* If available and requested, register as a subreaper */
