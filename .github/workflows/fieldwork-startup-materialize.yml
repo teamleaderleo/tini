@@ -1,0 +1,120 @@
+name: Fieldwork Tini startup candidate materialization
+
+on:
+  push:
+    branches:
+      - materialize/fieldwork-startup-candidates
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  materialize:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    steps:
+      - name: Check out exact reviewed Tini base
+        uses: actions/checkout@v4
+        with:
+          ref: 369448a167e8b3da4ca5bca0b3307500c3371828
+          fetch-depth: 0
+
+      - name: Install build and test dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends build-essential cmake python3 python3-psutil
+
+      - name: Configure commit identity
+        run: |
+          git config user.name 'Leo'
+          git config user.email 'cheerleaderleo@outlook.com'
+
+      - name: Materialize process-group startup candidate
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          from pathlib import Path
+          p = Path('src/tini.c')
+          text = p.read_text()
+          old = '''\t} else {\n\t\t// Parent\n\t\tPRINT_INFO("Spawned child process '%s' with pid '%i'", argv[0], pid);\n'''
+          new = '''\t} else {\n\t\t// Parent\n\t\tif (kill_process_group && setpgid(pid, pid) < 0 && errno != EACCES && errno != ESRCH) {\n\t\t\tPRINT_FATAL("setpgid failed: %s", strerror(errno));\n\t\t\treturn 1;\n\t\t}\n\t\tPRINT_INFO("Spawned child process '%s' with pid '%i'", argv[0], pid);\n'''
+          if text.count(old) != 1:
+              raise SystemExit(f'process-group anchor count={text.count(old)}')
+          p.write_text(text.replace(old, new, 1))
+          PY
+          git diff --check
+          cmake -S . -B build-pgroup -DCMAKE_BUILD_TYPE=RelWithDebInfo
+          cmake --build build-pgroup --parallel 2
+          SOURCE_DIR="$PWD" BUILD_DIR="$PWD/build-pgroup" python3 - <<'PY'
+          import os, signal, subprocess, time
+          import psutil
+
+          src = os.environ['SOURCE_DIR']
+          tini = os.path.join(os.environ['BUILD_DIR'], 'tini')
+          stage = os.path.join(src, 'test', 'pgroup', 'stage_1.py')
+
+          def wait_for(fn, timeout=10):
+              end = time.time() + timeout
+              while time.time() < end:
+                  if fn():
+                      return
+                  time.sleep(0.05)
+              raise RuntimeError('timeout')
+
+          for args, env in [([tini, '-g', stage], None), ([tini, stage], dict(os.environ, TINI_KILL_PROCESS_GROUP='1'))]:
+              p = subprocess.Popen(args, env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+              wait_for(lambda: len(psutil.Process(p.pid).children(recursive=True)) == 2)
+              p.send_signal(signal.SIGUSR1)
+              wait_for(lambda: p.poll() is not None)
+              if p.returncode is None:
+                  raise RuntimeError('Tini did not exit')
+          print('steady-state process-group controls: pass')
+          PY
+          git add src/tini.c
+          git commit -m 'Fix process-group forwarding during child startup' -m 'When process-group forwarding is enabled, establish the child PGID in the parent before spawn returns. The child keeps its existing setpgid and tty setup; EACCES after exec and ESRCH after early exit are benign, while other parent-side failures remain fatal.'
+          git push origin HEAD:refs/heads/candidate/tini-process-group-startup --force
+
+      - name: Materialize parent-death startup candidate
+        shell: bash
+        run: |
+          set -euo pipefail
+          git reset --hard 369448a167e8b3da4ca5bca0b3307500c3371828
+          python3 - <<'PY'
+          from pathlib import Path
+          p = Path('src/tini.c')
+          text = p.read_text()
+          old_main = '''int main(int argc, char *argv[]) {\n\tpid_t child_pid;\n'''
+          new_main = '''int main(int argc, char *argv[]) {\n\tpid_t child_pid;\n\tpid_t initial_parent_pid = getppid();\n'''
+          old_prctl = '''\t/* Trigger signal on this process when the parent process exits. */\n\tif (parent_death_signal && prctl(PR_SET_PDEATHSIG, parent_death_signal)) {\n\t\tPRINT_FATAL("Failed to set up parent death signal");\n\t\treturn 1;\n\t }\n'''
+          new_prctl = '''\t/* Trigger signal on this process when the parent process exits. */\n\tif (parent_death_signal) {\n\t\tif (prctl(PR_SET_PDEATHSIG, parent_death_signal)) {\n\t\t\tPRINT_FATAL("Failed to set up parent death signal");\n\t\t\treturn 1;\n\t\t}\n\n\t\tif (getppid() != initial_parent_pid && kill(getpid(), parent_death_signal)) {\n\t\t\tPRINT_FATAL("Failed to queue missed parent death signal");\n\t\t\treturn 1;\n\t\t}\n\t}\n'''
+          if text.count(old_main) != 1 or text.count(old_prctl) != 1:
+              raise SystemExit(f'parent-death anchors main={text.count(old_main)} prctl={text.count(old_prctl)}')
+          p.write_text(text.replace(old_main, new_main, 1).replace(old_prctl, new_prctl, 1))
+          PY
+          git diff --check
+          cmake -S . -B build-pdeath -DCMAKE_BUILD_TYPE=RelWithDebInfo
+          cmake --build build-pdeath --parallel 2
+          SOURCE_DIR="$PWD" BUILD_DIR="$PWD/build-pdeath" python3 - <<'PY'
+          import os, subprocess, tempfile, time
+
+          src = os.environ['SOURCE_DIR']
+          tini = os.path.join(os.environ['BUILD_DIR'], 'tini')
+          stage = os.path.join(src, 'test', 'pdeathsignal', 'stage_1.py')
+          with tempfile.NamedTemporaryFile() as f:
+              p = subprocess.Popen([stage, tini, f.name], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+              p.wait()
+              end = time.time() + 10
+              while time.time() < end:
+                  f.seek(0)
+                  if f.read().decode() == 'ok':
+                      print('steady-state parent-death control: pass')
+                      break
+                  time.sleep(0.05)
+              else:
+                  raise RuntimeError('parent-death marker missing')
+          PY
+          git add src/tini.c
+          git commit -m 'Preserve parent-death signal across startup' -m 'Record the initial parent at main entry. After installing PR_SET_PDEATHSIG, detect whether Tini was already reparented and queue the requested signal to itself so a parent death during startup is not lost.'
+          git push origin HEAD:refs/heads/candidate/tini-parent-death-startup --force
