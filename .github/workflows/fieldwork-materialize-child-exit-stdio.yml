@@ -24,7 +24,9 @@ jobs:
         run: |
           set -euo pipefail
           sudo apt-get update
-          sudo apt-get install -y --no-install-recommends cmake make python3-psutil
+          sudo apt-get install -y --no-install-recommends cmake make python3-venv libcap-dev
+          python3 -m venv .venv
+          .venv/bin/pip install psutil python-prctl bitmap
 
       - name: Restore exact source and apply candidate
         shell: bash
@@ -44,7 +46,7 @@ jobs:
           export CFLAGS='-DPR_SET_CHILD_SUBREAPER=36 -DPR_GET_CHILD_SUBREAPER=37'
           cmake -S . -B build
           cmake --build build -j2
-          SOURCE_DIR="$PWD" BUILD_DIR="$PWD/build" FORCE_SUBREAPER=0 python3 test/run_inner_tests.py
+          SOURCE_DIR="$PWD" BUILD_DIR="$PWD/build" FORCE_SUBREAPER=0 .venv/bin/python test/run_inner_tests.py
 
       - name: Publish clean candidate
         shell: bash
