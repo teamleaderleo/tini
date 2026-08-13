@@ -47,6 +47,7 @@ jobs:
           export CFLAGS='-DPR_SET_CHILD_SUBREAPER=36 -DPR_GET_CHILD_SUBREAPER=37'
           cmake -S . -B build
           cmake --build build -j2
+          cc -std=gnu99 -Wall -Wextra -Werror test/sigconf/sigconf-test.c -o build/sigconf-test
           SOURCE_DIR="$PWD" BUILD_DIR="$PWD/build" FORCE_SUBREAPER=0 python test/run_inner_tests.py
 
       - name: Publish clean candidate
