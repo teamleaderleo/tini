@@ -192,12 +192,12 @@ int spawn(const signal_configuration_t* const sigconf_ptr, char* const argv[], i
 
 		// Put the child in a process group and make it the foreground process if there is a tty.
 		if (isolate_child()) {
-			return 1;
+			_exit(1);
 		}
 
 		// Restore all signal handlers to the way they were before we touched them.
 		if (restore_signals(sigconf_ptr)) {
-			return 1;
+			_exit(1);
 		}
 
 		execvp(argv[0], argv);
@@ -215,7 +215,7 @@ int spawn(const signal_configuration_t* const sigconf_ptr, char* const argv[], i
 				break;
 		}
 		PRINT_FATAL("exec %s failed: %s", argv[0], strerror(errno));
-		return status;
+		_exit(status);
 	} else {
 		// Parent
 		PRINT_INFO("Spawned child process '%s' with pid '%i'", argv[0], pid);
